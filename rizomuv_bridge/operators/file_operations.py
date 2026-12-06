@@ -139,6 +139,47 @@ class ExportToRizom(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def _ensure_in_view_layer(context, obj):
+    """Make an imported object reachable from the active view layer.
+
+    The FBX importer can link objects into a collection that the current
+    view layer has excluded (or that belongs to another scene), which makes
+    ``view_layer.objects.active = obj`` raise "ViewLayer does not contain".
+    First try to un-exclude the holding collection, then fall back to
+    re-linking the object into the view layer's active collection.
+    """
+    if obj is None:
+        return False
+    if obj.name in context.view_layer.objects:
+        return True
+
+    def enable(layer_coll):
+        if obj.name in layer_coll.collection.objects:
+            layer_coll.exclude = False
+            layer_coll.hide_viewport = False
+            return True
+        for child in layer_coll.children:
+            if enable(child):
+                return True
+        return False
+
+    try:
+        enable(context.view_layer.layer_collection)
+    except (AttributeError, RuntimeError):
+        pass
+    if obj.name in context.view_layer.objects:
+        return True
+
+    try:
+        target = context.view_layer.active_layer_collection.collection
+        for coll in list(obj.users_collection):
+            coll.objects.unlink(obj)
+        target.objects.link(obj)
+    except (AttributeError, RuntimeError):
+        pass
+    return obj.name in context.view_layer.objects
+
+
 class ImportFromRizom(bpy.types.Operator):
     """Get the UVs from RizomUV."""
 
@@ -163,16 +204,46 @@ class ImportFromRizom(bpy.types.Operator):
 
         uv_maps = len(act_obj.data.uv_layers)
 
+        # Compare by NAME and keep only names, never Object references: the
+        # FBX importer deletes/recreates datablocks and can leave stale RNA
+        # pointers in any cached Object list. Resolve names lazily below.
+        before_names = set(bpy.data.objects.keys())
         bpy.ops.import_scene.fbx(filepath=TEMP_PATH)
+        new_names = [n for n in bpy.data.objects.keys() if n not in before_names]
+        mesh_names = [n for n in new_names
+                      if n in bpy.data.objects
+                      and bpy.data.objects[n].type == 'MESH']
 
         bpy.ops.object.select_all(action='DESELECT')
 
         for obj in sel_objs:
             import_name = obj.name + "_rizom"
-            if import_name not in bpy.data.objects:
+            # Only consider objects created by THIS import. Looking up the
+            # name in bpy.data.objects can pick up a stale "_rizom" copy left
+            # by a previous import, which may live outside this view layer
+            # and trigger "ViewLayer does not contain object".
+            resolved_name = next(
+                (n for n in mesh_names if n == import_name), None)
+            if resolved_name is None:
+                # FBX importer may sanitize/rename (spaces, dots, non-ASCII,
+                # or add .001 on name clash). Fall back to import order.
+                idx = list(sel_objs).index(obj)
+                if idx < len(mesh_names):
+                    resolved_name = mesh_names[idx]
+                elif mesh_names:
+                    resolved_name = mesh_names[0]
+            if resolved_name is None or resolved_name not in bpy.data.objects:
                 raise KeyError(import_name)
-            import_obj = bpy.data.objects[import_name]
+            import_obj = bpy.data.objects[resolved_name]
+
+            if not _ensure_in_view_layer(context, import_obj):
+                raise RuntimeError(
+                    "Imported object not in view layer: " + import_name)
+
+            # join_uvs copies UVs FROM the active object TO the selected ones.
+            # Both objects must be selected and the Rizom copy must be active.
             obj.select_set(True)
+            import_obj.select_set(True)
             context.view_layer.objects.active = import_obj
 
             og_index = obj.data.uv_layers.active_index

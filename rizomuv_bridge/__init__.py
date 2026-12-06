@@ -12,7 +12,7 @@ bl_info = {  # pylint: disable=invalid-name
     "name": "RizomUV Bridge 5.3",
     "description": "Send meshes to RizomUV, unwrap/pack, and bring UVs back into Blender.",
     "author": "Matt Ashpole (original), WorkBuddy (5.3 adaptation)",
-    "version": (5, 3, 0),
+    "version": (5, 3, 1),
     "blender": (5, 0, 0),
     "location": "View3D > Sidebar > RizomUV",
     "wiki_url": "https://github.com/Senn666/RizomUV-Bridge-5.3",
